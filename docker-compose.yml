@@ -1,0 +1,27 @@
+services:
+  kook-recorder:
+    # 可直接拉取 GHCR 预构建多架构镜像（amd64/arm64），或取消下方 build 注释从源码本地构建：
+    image: ghcr.io/pgeha/kook-multitrack-recorder:latest
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+    container_name: kook-multitrack-recorder
+    restart: unless-stopped
+    # Linux 宿主机 / NAS 推荐使用 host 网络，避免双层 NAT 影响 WebRTC UDP 媒体流：
+    # network_mode: host
+    # 若使用 bridge 模式（如 Windows / macOS Docker Desktop），保持下方端口映射即可：
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=8080
+      # 可选：直接通过环境变量注入 Bot Token（留空则在 Web 页面填入并持久化到 /appdata/config.json）
+      - KOOK_BOT_TOKEN=
+      # 可选：Web 控制台访问密码（留空则局域网直接免密访问；公网部署建议设置）
+      - WEB_PASSWORD=
+      # 可选：默认 Flac（双声道无损，适配 32k–320k 与立体声）；也支持 OggOpus128 / M4aAac192 / Wav
+      - EXPORT_FORMAT=Flac
+      - EXPORT_MONO=false
+    volumes:
+      - ./appdata:/appdata
+      - ./recordings:/recordings

@@ -6,6 +6,8 @@ namespace KookRecorder.Core.Audio;
 
 /// <summary>
 /// Coordinates all participant tracks for one synchronized multitrack recording session.
+/// Supports real-time FFmpeg streaming compression (FLAC / OGG Opus / M4A) with zero temp WAV buildup,
+/// as well as classic WAV recording (and post-export when KeepOriginalWav is requested).
 /// </summary>
 public sealed class MultitrackSession : IDisposable
 {
@@ -24,7 +26,11 @@ public sealed class MultitrackSession : IDisposable
     public string GuildName { get; }
     public string ChannelName { get; }
     public ulong ChannelId { get; }
+    public int SegmentIndex { get; }
     public int OutputChannels { get; }
+    public AudioExportFormat ConfiguredExportFormat { get; }
+    public bool KeepOriginalWav { get; }
+    public bool IsRealtimeStreaming { get; }
     public DateTimeOffset StartedAtUtc { get; }
 
     public double ElapsedSeconds => _timeSource.GetElapsedSeconds(_startTick);
@@ -46,20 +52,39 @@ public sealed class MultitrackSession : IDisposable
         string guildName,
         string channelName,
         ulong channelId,
-        int outputChannels = 1,
-        ITimeSource? timeSource = null)
+        int outputChannels = 2,
+        ITimeSource? timeSource = null,
+        string? explicitSessionDirectory = null,
+        int segmentIndex = 1,
+        AudioExportFormat exportFormat = AudioExportFormat.Wav,
+        bool keepOriginalWav = false)
     {
         _timeSource = timeSource ?? StopwatchTimeSource.Instance;
         GuildName = guildName;
         ChannelName = channelName;
         ChannelId = channelId;
-        OutputChannels = outputChannels is 1 or 2 ? outputChannels : 1;
+        SegmentIndex = segmentIndex;
+        OutputChannels = outputChannels is 1 or 2 ? outputChannels : 2;
+        ConfiguredExportFormat = exportFormat;
+        KeepOriginalWav = keepOriginalWav;
+        IsRealtimeStreaming = exportFormat != AudioExportFormat.Wav
+            && !keepOriginalWav
+            && FlacExporter.IsFfmpegAvailable();
+
         StartedAtUtc = DateTimeOffset.Now;
         _startTick = _timeSource.GetTimestamp();
 
-        string safeChannel = PcmFormat.SanitizeFileName(channelName);
-        string folderName = $"{StartedAtUtc:yyyy-MM-dd_HH-mm-ss}_{safeChannel}";
-        SessionDirectory = Path.Combine(rootOutputDirectory, folderName);
+        if (!string.IsNullOrWhiteSpace(explicitSessionDirectory))
+        {
+            SessionDirectory = explicitSessionDirectory;
+        }
+        else
+        {
+            string safeChannel = PcmFormat.SanitizeFileName(channelName);
+            string folderName = $"{StartedAtUtc:yyyy-MM-dd_HH-mm-ss}_{safeChannel}";
+            SessionDirectory = Path.Combine(rootOutputDirectory, folderName);
+        }
+
         Directory.CreateDirectory(SessionDirectory);
     }
 
@@ -68,8 +93,18 @@ public sealed class MultitrackSession : IDisposable
         return _tracks.GetOrAdd(userId, id =>
         {
             string safeName = PcmFormat.SanitizeFileName(displayName);
-            string filePath = Path.Combine(SessionDirectory, $"{safeName}_{id}.wav");
-            return new AlignedTrackWriter(id, displayName, filePath, OutputChannels);
+            if (IsRealtimeStreaming)
+            {
+                string ext = FlacExporter.GetFileExtension(ConfiguredExportFormat);
+                string filePath = Path.Combine(SessionDirectory, $"{safeName}_{id}{ext}");
+                IAudioTrackSink sink = new FfmpegStreamingSink(filePath, ConfiguredExportFormat, PcmFormat.SampleRate, OutputChannels);
+                return new AlignedTrackWriter(id, displayName, sink, OutputChannels);
+            }
+            else
+            {
+                string filePath = Path.Combine(SessionDirectory, $"{safeName}_{id}.wav");
+                return new AlignedTrackWriter(id, displayName, filePath, OutputChannels);
+            }
         });
     }
 
@@ -99,12 +134,15 @@ public sealed class MultitrackSession : IDisposable
     }
 
     public async Task<SessionMetadata> StopAndFinalizeAsync(
-        AudioExportFormat exportFormat = AudioExportFormat.Wav,
-        bool keepOriginalWav = false,
+        AudioExportFormat? exportFormat = null,
+        bool? keepOriginalWav = null,
         Action<string>? onLog = null,
         IReadOnlyList<string>? sessionLogs = null,
         CancellationToken cancellationToken = default)
     {
+        AudioExportFormat targetFormat = exportFormat ?? ConfiguredExportFormat;
+        bool keepWav = keepOriginalWav ?? KeepOriginalWav;
+
         long finalSamples;
         DateTimeOffset endedAt;
         List<AlignedTrackWriter> writers;
@@ -121,54 +159,60 @@ public sealed class MultitrackSession : IDisposable
 
             long maxWritten = writers.Count > 0 ? writers.Max(w => w.WrittenSamples) : 0;
             finalSamples = Math.Max(elapsedSamples, maxWritten);
+        }
 
-            foreach (AlignedTrackWriter writer in writers)
-                writer.FinalizeToSamples(finalSamples);
+        // Finalize all tracks (pad trailing silence & flush WAV header or FFmpeg EOF pipe)
+        if (writers.Count > 0)
+        {
+            await Task.WhenAll(writers.Select(w => Task.Run(() => w.FinalizeToSamples(finalSamples), cancellationToken)))
+                .ConfigureAwait(false);
         }
 
         var trackMetas = new List<TrackMetadata>(writers.Count);
-        bool needsTranscode = exportFormat != AudioExportFormat.Wav;
-        bool canTranscode = needsTranscode && FlacExporter.IsFfmpegAvailable();
-        AudioExportFormat actualFormat = canTranscode ? exportFormat : AudioExportFormat.Wav;
+        AudioExportFormat actualFormat;
 
-        if (needsTranscode && !canTranscode)
-            onLog?.Invoke("未检测到本地 FFmpeg，已自动回退保留无损 WAV 文件。");
-
-        long totalExportBytes = 0;
-        foreach (AlignedTrackWriter writer in writers)
+        if (IsRealtimeStreaming)
         {
-            string finalFilePath = writer.FilePath;
+            // Already encoded directly to targetFormat in real time!
+            actualFormat = ConfiguredExportFormat;
+        }
+        else
+        {
+            bool needsPostTranscode = targetFormat != AudioExportFormat.Wav;
+            bool canTranscode = needsPostTranscode && FlacExporter.IsFfmpegAvailable();
+            actualFormat = canTranscode ? targetFormat : AudioExportFormat.Wav;
+
+            if (needsPostTranscode && !canTranscode)
+                onLog?.Invoke("未检测到本地 FFmpeg，已自动回退保留无损 WAV 文件。");
+
             if (canTranscode)
             {
-                try
+                foreach (AlignedTrackWriter writer in writers)
                 {
-                    onLog?.Invoke($"正在压缩导出 ({exportFormat}): {writer.FileName} ...");
-                    finalFilePath = await FlacExporter
-                        .ExportFromWavAsync(writer.FilePath, exportFormat, keepOriginalWav, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    onLog?.Invoke($"转码失败 ({writer.FileName})，已保留原 WAV: {ex.Message}");
-                    finalFilePath = writer.FilePath;
+                    try
+                    {
+                        onLog?.Invoke($"正在转码导出 ({targetFormat}): {writer.FileName} ...");
+                        string exportedPath = await FlacExporter
+                            .ExportFromWavAsync(writer.FilePath, targetFormat, keepWav, cancellationToken)
+                            .ConfigureAwait(false);
+                        trackMetas.Add(BuildTrackMeta(writer, exportedPath));
+                    }
+                    catch (Exception ex)
+                    {
+                        onLog?.Invoke($"转码失败 ({writer.FileName})，已保留原 WAV: {ex.Message}");
+                        trackMetas.Add(BuildTrackMeta(writer, writer.FilePath));
+                    }
                 }
             }
-
-            long fileSize = File.Exists(finalFilePath) ? new FileInfo(finalFilePath).Length : 0;
-            totalExportBytes += fileSize;
-
-            trackMetas.Add(new TrackMetadata
-            {
-                UserId = writer.UserId,
-                DisplayName = writer.DisplayName,
-                FileName = Path.GetFileName(finalFilePath),
-                FileSizeBytes = fileSize,
-                TotalSamples = writer.WrittenSamples,
-                ActiveAudioSeconds = Math.Round(writer.ActiveAudioSamples / (double)PcmFormat.SampleRate, 3),
-                PacketCount = writer.PacketCount,
-                SilenceGapCount = writer.SilenceGapCount
-            });
         }
+
+        if (trackMetas.Count == 0 && writers.Count > 0)
+        {
+            foreach (AlignedTrackWriter writer in writers)
+                trackMetas.Add(BuildTrackMeta(writer, writer.FilePath));
+        }
+
+        long totalExportBytes = trackMetas.Sum(t => t.FileSizeBytes);
 
         var metadata = new SessionMetadata
         {
@@ -176,6 +220,7 @@ public sealed class MultitrackSession : IDisposable
             GuildName = GuildName,
             ChannelName = ChannelName,
             ChannelId = ChannelId,
+            SegmentIndex = SegmentIndex,
             ExportFormat = actualFormat.ToString(),
             SampleRate = PcmFormat.SampleRate,
             Channels = OutputChannels,
@@ -200,6 +245,18 @@ public sealed class MultitrackSession : IDisposable
 
         return metadata;
     }
+
+    private static TrackMetadata BuildTrackMeta(AlignedTrackWriter writer, string finalPath) => new()
+    {
+        UserId = writer.UserId,
+        DisplayName = writer.DisplayName,
+        FileName = Path.GetFileName(finalPath),
+        FileSizeBytes = File.Exists(finalPath) ? new FileInfo(finalPath).Length : 0,
+        TotalSamples = writer.WrittenSamples,
+        ActiveAudioSeconds = Math.Round(writer.ActiveAudioSamples / (double)PcmFormat.SampleRate, 3),
+        PacketCount = writer.PacketCount,
+        SilenceGapCount = writer.SilenceGapCount
+    };
 
     public void Dispose()
     {

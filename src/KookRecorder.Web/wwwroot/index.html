@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KOOK 多分轨语音录制客户端</title>
+  <style>
+    :root {
+      --bg-primary: #1e1f22;
+      --bg-header: #16171a;
+      --bg-card: #2b2d31;
+      --bg-input: #1a1b1e;
+      --bg-hover: #35373c;
+      --border: #3f4147;
+      --text: #f2f3f5;
+      --muted: #949ba4;
+      --green: #79c257;
+      --green-btn: #3ba55c;
+      --blue: #5865f2;
+      --red: #da373c;
+      --yellow: #fee75c;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg-primary);
+      color: var(--text);
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+      font-size: 13.5px;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      height: 54px;
+      background: var(--bg-header);
+      border-bottom: 1px solid var(--border);
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--green);
+      display: inline-block;
+    }
+    .status-pill {
+      background: var(--bg-card);
+      border-radius: 999px;
+      padding: 5px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .layout {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      gap: 16px;
+      padding: 16px;
+      max-width: 1440px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .card {
+      background: var(--bg-card);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    label.field-label {
+      display: block;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    input[type="text"], input[type="password"], select {
+      width: 100%;
+      background: var(--bg-input);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--blue); }
+    input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
+    option { background: #232428; color: var(--text); }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      cursor: pointer;
+      user-select: none;
+      margin: 8px 0;
+    }
+    .check-row input { width: auto; accent-color: var(--blue); }
+    button {
+      background: #383a40;
+      color: var(--text);
+      border: none;
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-family: inherit;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.12s;
+    }
+    button:hover:not(:disabled) { opacity: 0.88; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button.full { width: 100%; }
+    button.primary { background: var(--blue); }
+    button.green { background: var(--green-btn); }
+    button.record-start { background: var(--green); color: #121512; font-size: 15px; padding: 14px 24px; }
+    button.record-stop { background: var(--red); color: #fff; font-size: 15px; padding: 14px 24px; }
+    button.small { padding: 4px 10px; font-size: 11.5px; font-weight: 500; }
+    button.danger { background: rgba(218, 55, 60, 0.2); color: #ff7b7f; }
+    .muted { color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+    .mt-8 { margin-top: 8px; }
+    .mb-10 { margin-bottom: 10px; }
+    .banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .timer {
+      font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+      font-size: 34px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+    }
+    .track-list { display: flex; flex-direction: column; gap: 8px; min-height: 130px; }
+    .track-item {
+      background: #232428;
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: grid;
+      grid-template-columns: 38px 1fr 185px;
+      align-items: center;
+      gap: 12px;
+      transition: border-color 0.12s;
+    }
+    .track-item.speaking { border-color: var(--green); }
+    .avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: #383a40;
+      border: 2px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .track-item.speaking .avatar { border-color: var(--green); }
+    .badge {
+      display: inline-block;
+      background: #313338;
+      color: var(--green);
+      border-radius: 4px;
+      padding: 1px 6px;
+      font-size: 11px;
+      margin-left: 6px;
+    }
+    .meter-bar {
+      width: 100%;
+      height: 10px;
+      background: #18191c;
+      border-radius: 5px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .meter-fill {
+      height: 100%;
+      background: var(--green);
+      width: 0%;
+      transition: width 0.08s linear;
+    }
+    .empty-state {
+      text-align: center;
+      color: var(--muted);
+      padding: 32px 12px;
+    }
+    .rec-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .rec-table th, .rec-table td {
+      text-align: left;
+      padding: 8px 6px;
+      border-bottom: 1px solid #35373c;
+    }
+    .rec-table th { color: var(--muted); font-weight: 500; font-size: 11.5px; }
+    .rec-actions { display: flex; gap: 6px; justify-content: flex-end; }
+    .log-box {
+      background: #141517;
+      border-radius: 6px;
+      padding: 10px;
+      height: 160px;
+      overflow-y: auto;
+      font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+      font-size: 11.5px;
+      color: #b5bac1;
+      white-space: pre-wrap;
+      line-height: 1.5;
+    }
+    .toast {
+      position: fixed;
+      top: 66px;
+      right: 20px;
+      background: #da373c;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.4);
+      display: none;
+      max-width: 420px;
+      z-index: 100;
+    }
+    .toast.ok { background: #3ba55c; }
+    .auth-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(18, 19, 22, 0.92);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 200;
+    }
+    .auth-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      width: 340px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot"></span>
+      <span>KOOK 多分轨语音录制客户端</span>
+    </div>
+    <div class="row">
+      <span id="busyText" style="color: var(--yellow); font-size: 12.5px; display: none;"></span>
+      <div class="status-pill" id="statusBadge">○ 未连接</div>
+    </div>
+  </header>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="auth-overlay" id="authOverlay">
+    <div class="auth-box">
+      <div class="card-title">访问验证</div>
+      <p class="muted mb-10">当前 Docker 控制台已启用密码保护，请输入 WEB_PASSWORD：</p>
+      <input type="password" id="loginPassword" placeholder="输入访问密码" class="mb-10" />
+      <button class="primary full" id="loginBtn">解锁进入</button>
+    </div>
+  </div>
+
+  <main class="layout">
+    <!-- Left Sidebar -->
+    <div class="col">
+      <!-- 1. Bot Login -->
+      <section class="card">
+        <div class="card-title">1. KOOK 机器人登录</div>
+        <label class="field-label" for="tokenInput">Bot Token（KOOK 开发者中心获取）</label>
+        <input type="password" id="tokenInput" placeholder="输入 Bot Token（已保存时可留空直连）" autocomplete="off" />
+        <div id="envTokenHint" class="muted mt-8" style="display:none; color: var(--green);">已通过环境变量 KOOK_BOT_TOKEN 注入</div>
+        <label class="check-row">
+          <input type="checkbox" id="autoConnectCheck" />
+          <span>启动时自动连接 KOOK Bot</span>
+        </label>
+        <button id="connectBtn" class="primary full">连接 KOOK Bot</button>
+        <div class="muted mt-8">当前 Bot：<span id="botIdentity" style="color: var(--text);">未登录</span></div>
+      </section>
+
+      <!-- 2. Channel Picker -->
+      <section class="card">
+        <div class="card-title">
+          <span>2. 选择语音频道</span>
+          <button id="refreshChannelsBtn" class="small" disabled>刷新</button>
+        </div>
+        <label class="field-label" for="guildSelect">服务器 (Guild)</label>
+        <select id="guildSelect" class="mb-10" disabled></select>
+        <label class="field-label" for="channelSelect">语音频道</label>
+        <select id="channelSelect" class="mb-10" disabled></select>
+        <button id="joinLeaveBtn" class="green full" disabled>加入语音频道 (WebRTC)</button>
+        <p class="muted mt-8">注意：请先在服务器设置中给 Bot 分配一个角色，否则会被 KOOK 拒绝进入语音频道 (HTTP 403)。</p>
+      </section>
+
+      <!-- 3. Slice Settings (Docker Streamlined) -->
+      <section class="card">
+        <div class="card-title">3. 切片设置</div>
+        <label class="field-label" for="sliceSelect">自动分时长切片</label>
+        <select id="sliceSelect"></select>
+        <div class="muted mt-8" id="dockerInfoText">容器固定输出：FLAC 无损 → /recordings</div>
+      </section>
+    </div>
+
+    <!-- Right Main Panel -->
+    <div class="col">
+      <!-- Recording Control Banner -->
+      <section class="card banner">
+        <div>
+          <div class="timer" id="timerText">00:00:00</div>
+          <div class="muted mt-8" id="statsText">未开始录制</div>
+        </div>
+        <button id="recordBtn" class="record-start" disabled>● 开始分轨录音</button>
+      </section>
+
+      <!-- Live Tracks & VU Meters -->
+      <section class="card">
+        <div class="card-title">
+          <span>频道成员与实时分轨电平</span>
+          <span class="muted">所有音轨按统一基准时钟对齐</span>
+        </div>
+        <div class="track-list" id="trackList">
+          <div class="empty-state">暂无频道成员音频流。加入语音频道后，开麦说话即会显示实时音量条。</div>
+        </div>
+      </section>
+
+      <!-- Recorded Sessions (Download / Delete) -->
+      <section class="card">
+        <div class="card-title">
+          <span>已保存的录音（/recordings）</span>
+          <button id="refreshRecBtn" class="small">刷新列表</button>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="rec-table">
+            <thead>
+              <tr>
+                <th>会话目录</th>
+                <th>切片/文件</th>
+                <th>总大小</th>
+                <th style="text-align:right;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="recordingsBody">
+              <tr><td colspan="4" class="muted" style="text-align:center; padding:16px;">暂无录音文件</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Diagnostic Logs -->
+      <section class="card">
+        <div class="card-title">
+          <span>运行与信令日志</span>
+          <button id="clearLogBtn" class="small">清空</button>
+        </div>
+        <div class="log-box" id="logBox"></div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    let state = null;
+    let guildsLoaded = false;
+    let lastLogCount = 0;
+    let busy = false;
+    let evtSource = null;
+
+    function showToast(msg, isOk = false) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.className = 'toast' + (isOk ? ' ok' : '');
+      el.style.display = 'block';
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => { el.style.display = 'none'; }, 4200);
+    }
+
+    function setBusy(text) {
+      busy = !!text;
+      $('busyText').textContent = text || '';
+      $('busyText').style.display = text ? 'inline' : 'none';
+      if (state) renderState(state);
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts
+      });
+      if (res.status === 401) {
+        $('authOverlay').style.display = 'flex';
+        throw new Error('需要密码验证');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
+      return data;
+    }
+
+    function formatTimer(sec) {
+      sec = Math.max(0, sec || 0);
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = Math.floor(sec % 60);
+      const t = Math.floor((sec % 1) * 10);
+      return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}.${t}`;
+    }
+
+    function formatBytes(b) {
+      if (b >= 1024 * 1024) return (b / 1048576).toFixed(2) + ' MB';
+      return (b / 1024).toFixed(1) + ' KB';
+    }
+
+    function esc(str) {
+      return String(str ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    async function loadGuilds() {
+      try {
+        const guilds = await api('/api/guilds');
+        const sel = $('guildSelect');
+        const prev = sel.value || state?.lastGuildId || '';
+        sel.innerHTML = guilds.map(g => `<option value="${esc(g.id)}">${esc(g.name)} (${g.voiceChannelCount} 个语音频道)</option>`).join('');
+        if (prev && guilds.some(g => g.id === prev)) sel.value = prev;
+        guildsLoaded = true;
+        if (sel.value) await loadChannels(sel.value);
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function loadChannels(guildId) {
+      if (!guildId) { $('channelSelect').innerHTML = ''; return; }
+      try {
+        const channels = await api(`/api/guilds/${encodeURIComponent(guildId)}/channels`);
+        const sel = $('channelSelect');
+        const prev = sel.value || state?.lastChannelId || '';
+        sel.innerHTML = channels.map(c => {
+          const cnt = c.connectedUserCount > 0 ? ` (${c.connectedUserCount} 人在线)` : '';
+          return `<option value="${esc(c.id)}">🔊 ${esc(c.name)}${cnt}</option>`;
+        }).join('');
+        if (prev && channels.some(c => c.id === prev)) sel.value = prev;
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    async function loadRecordings() {
+      try {
+        const list = await api('/api/recordings');
+        const tbody = $('recordingsBody');
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="4" class="muted" style="text-align:center; padding:16px;">暂无录音文件</td></tr>';
+          return;
+        }
+        tbody.innerHTML = list.map(r => `
+          <tr>
+            <td>
+              <strong>${esc(r.folderName)}</strong>
+              ${r.isActive ? '<span class="badge" style="color:#ff7b7f;">录制中</span>' : ''}
+            </td>
+            <td class="muted">${r.segmentCount} 段 / ${r.fileCount} 文件</td>
+            <td>${formatBytes(r.totalBytes)}</td>
+            <td class="rec-actions">
+              <a href="/api/recordings/${encodeURIComponent(r.folderName)}/zip" style="text-decoration:none;">
+                <button class="small primary" ${r.isActive ? 'disabled' : ''}>打包下载 ZIP</button>
+              </a>
+              <button class="small danger" onclick="deleteRecording('${esc(r.folderName)}')" ${r.isActive ? 'disabled' : ''}>删除</button>
+            </td>
+          </tr>`).join('');
+      } catch (e) {
+        // ignore transient errors
+      }
+    }
+
+    window.deleteRecording = async function(folderName) {
+      if (!confirm(`确定永久删除录音目录「${folderName}」吗？`)) return;
+      try {
+        await api(`/api/recordings/${encodeURIComponent(folderName)}`, { method: 'DELETE' });
+        showToast(`已删除 ${folderName}`, true);
+        loadRecordings();
+      } catch (e) {
+        showToast(e.message);
+      }
+    };
+
+    function renderState(s) {
+      const prevConnected = state?.isBotConnected;
+      const prevRecording = state?.isRecording;
+      const prevCompletedSegs = state?.completedSegmentCount ?? 0;
+      state = s;
+
+      // Populate slice selector once
+      const sliceSel = $('sliceSelect');
+      if (sliceSel.options.length === 0 && s.sliceOptions) {
+        sliceSel.innerHTML = s.sliceOptions.map(o => `<option value="${o.minutes}">${esc(o.label)}</option>`).join('');
+      }
+      if (!sliceSel.matches(':focus')) {
+        sliceSel.value = String(s.sliceDurationMinutes);
+      }
+      sliceSel.disabled = busy || s.isRecording;
+
+      // Docker info
+      const modeTag = (s.ffmpegAvailable && s.exportFormat !== 'Wav') ? '实时流式压缩' : 'WAV';
+      $('dockerInfoText').textContent = `容器固定输出：${s.exportFormat}（${modeTag}）→ ${s.recordingsDir}`;
+
+      // Auth / Bot controls
+      $('tokenInput').disabled = busy || s.isBotConnected || s.tokenFromEnv;
+      $('envTokenHint').style.display = s.tokenFromEnv ? 'block' : 'none';
+      if (s.hasSavedToken && !$('tokenInput').value) {
+        $('tokenInput').placeholder = s.tokenFromEnv ? '已使用环境变量 Token' : '已保存 Token（留空直接连接，或输入新 Token 覆盖）';
+      }
+      $('autoConnectCheck').checked = !!s.autoConnectOnStartup;
+      $('botIdentity').textContent = s.isBotConnected ? s.botDisplayName : '未登录';
+      $('connectBtn').textContent = s.isBotConnected ? '断开 Bot 连接' : '连接 KOOK Bot';
+      $('connectBtn').disabled = busy;
+
+      // Status badge
+      $('statusBadge').textContent =
+        s.isRecording ? '● 正在分轨录制' :
+        s.isInVoiceChannel ? `● 已加入：${s.currentGuildName} / ${s.currentChannelName}` :
+        s.isBotConnected ? '● Bot 已在线' : '○ 未连接';
+
+      // Guilds & channels
+      $('guildSelect').disabled = busy || !s.isBotConnected || s.isInVoiceChannel;
+      $('channelSelect').disabled = busy || !s.isBotConnected || s.isInVoiceChannel;
+      $('refreshChannelsBtn').disabled = busy || !s.isBotConnected;
+      $('joinLeaveBtn').disabled = busy || !s.isBotConnected || (!s.isInVoiceChannel && !$('channelSelect').value);
+      $('joinLeaveBtn').textContent = s.isInVoiceChannel ? '退出当前语音频道' : '加入语音频道 (WebRTC)';
+
+      if (s.isBotConnected && (!prevConnected || !guildsLoaded)) {
+        loadGuilds();
+      } else if (!s.isBotConnected && prevConnected) {
+        guildsLoaded = false;
+        $('guildSelect').innerHTML = '';
+        $('channelSelect').innerHTML = '';
+      }
+
+      // Recording banner
+      const recBtn = $('recordBtn');
+      recBtn.disabled = busy || !s.isInVoiceChannel;
+      recBtn.textContent = s.isRecording ? '■ 停止录音并保存' : '● 开始分轨录音';
+      recBtn.className = s.isRecording ? 'record-stop' : 'record-start';
+
+      if (s.isRecording) {
+        $('timerText').textContent = formatTimer(s.recordingElapsedSeconds);
+        const sizeLabel = formatBytes(s.recordingTotalBytes || 0);
+        const streamTag = s.isRealtimeStreaming ? '实时压缩' : 'WAV';
+        if (s.isSlicingEnabled) {
+          const sm = Math.floor(s.currentSegmentElapsedSeconds / 60);
+          const ss = Math.floor(s.currentSegmentElapsedSeconds % 60);
+          const lm = Math.floor(s.sliceDurationSeconds / 60);
+          $('statsText').textContent = `第 ${s.currentSegmentIndex} 段 (${String(sm).padStart(2,'0')}:${String(ss).padStart(2,'0')} / ${String(lm).padStart(2,'0')}:00) • 已落盘 ${s.completedSegmentCount} 段 • 当前 ${s.recordingTrackCount} 轨 (${sizeLabel} • ${streamTag})`;
+        } else {
+          $('statsText').textContent = `已捕获 ${s.recordingTrackCount} 条音轨 • 当前占用 ${sizeLabel} (${streamTag}) • 48kHz`;
+        }
+      } else {
+        $('timerText').textContent = '00:00:00';
+        if (prevRecording) {
+          $('statsText').textContent = '录制已完成，可在下方列表打包下载。';
+          loadRecordings();
+        }
+      }
+
+      if (s.completedSegmentCount > prevCompletedSegs) {
+        loadRecordings();
+      }
+
+      // Tracks
+      const list = $('trackList');
+      if (!s.tracks || !s.tracks.length) {
+        list.innerHTML = '<div class="empty-state">暂无频道成员音频流。加入语音频道后，开麦说话即会显示实时音量条。</div>';
+      } else {
+        list.innerHTML = s.tracks.map(t => {
+          const initial = (t.displayName || '?').slice(0, 1).toUpperCase();
+          const statusLabel = t.isSpeaking ? '正在发言' : t.isMicMuted ? '已闭麦' : t.hasAudioStream ? '音轨就绪' : '等待开麦';
+          const dbText = t.dbFs <= -59.5 ? '-∞ dB' : `${t.dbFs.toFixed(1)} dB`;
+          const pct = Math.max(0, Math.min(100, (t.meterLevel || 0) * 100));
+          const meta = t.currentSsrc ? `ID: ${t.userId} • SSRC: ${t.currentSsrc} • 帧数: ${t.receivedFrames}` : `ID: ${t.userId} • 等待音频流`;
+          const rec = t.recordedBytes > 0 ? `已录人声 ${t.recordedActiveSeconds.toFixed(1)}s (${formatBytes(t.recordedBytes)})` : '待写入';
+          return `
+            <div class="track-item ${t.isSpeaking ? 'speaking' : ''}">
+              <div class="avatar">${esc(initial)}</div>
+              <div>
+                <div><strong>${esc(t.displayName)}</strong><span class="badge">${statusLabel}</span></div>
+                <div class="muted">${esc(meta)}</div>
+                <div class="muted">${esc(rec)}</div>
+              </div>
+              <div>
+                <div class="row muted"><span>实时电平</span><span>${dbText}</span></div>
+                <div class="meter-bar"><div class="meter-fill" style="width:${pct.toFixed(1)}%"></div></div>
+              </div>
+            </div>`;
+        }).join('');
+      }
+
+      // Logs
+      if (s.logs) {
+        const box = $('logBox');
+        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+        if (s.logs.length !== lastLogCount || box.textContent.length === 0) {
+          box.textContent = s.logs.join('\n');
+          lastLogCount = s.logs.length;
+          if (atBottom) box.scrollTop = box.scrollHeight;
+        }
+      }
+    }
+
+    function startEvents() {
+      if (evtSource) evtSource.close();
+      evtSource = new EventSource('/api/events');
+      evtSource.onmessage = e => {
+        try { renderState(JSON.parse(e.data)); } catch {}
+      };
+    }
+
+    // Bind actions
+    $('connectBtn').onclick = async () => {
+      if (state?.isBotConnected) {
+        setBusy('正在断开 Bot 连接...');
+        try { renderState(await api('/api/bot/disconnect', { method: 'POST' })); }
+        catch (e) { showToast(e.message); }
+        finally { setBusy(''); }
+        return;
+      }
+      setBusy('正在连接 KOOK Bot 网关...');
+      try {
+        const res = await api('/api/bot/connect', {
+          method: 'POST',
+          body: JSON.stringify({
+            token: $('tokenInput').value,
+            rememberToken: true,
+            autoConnectOnStartup: $('autoConnectCheck').checked
+          })
+        });
+        $('tokenInput').value = '';
+        renderState(res);
+        showToast('KOOK Bot 连接成功', true);
+      } catch (e) {
+        showToast(e.message);
+      } finally {
+        setBusy('');
+      }
+    };
+
+    $('autoConnectCheck').onchange = async () => {
+      try {
+        await api('/api/config', {
+          method: 'POST',
+          body: JSON.stringify({ autoConnectOnStartup: $('autoConnectCheck').checked })
+        });
+      } catch (e) { showToast(e.message); }
+    };
+
+    $('sliceSelect').onchange = async () => {
+      try {
+        await api('/api/config', {
+          method: 'POST',
+          body: JSON.stringify({ sliceDurationMinutes: Number($('sliceSelect').value) })
+        });
+      } catch (e) { showToast(e.message); }
+    };
+
+    $('guildSelect').onchange = () => loadChannels($('guildSelect').value);
+    $('refreshChannelsBtn').onclick = () => loadChannels($('guildSelect').value);
+
+    $('joinLeaveBtn').onclick = async () => {
+      if (state?.isInVoiceChannel) {
+        setBusy('正在退出语音频道...');
+        try {
+          renderState(await api('/api/voice/leave', { method: 'POST' }));
+          loadRecordings();
+        } catch (e) { showToast(e.message); }
+        finally { setBusy(''); }
+        return;
+      }
+      setBusy('正在通过 WebRTC 加入语音频道...');
+      try {
+        renderState(await api('/api/voice/join', {
+          method: 'POST',
+          body: JSON.stringify({ guildId: $('guildSelect').value, channelId: $('channelSelect').value })
+        }));
+        showToast('已加入语音频道，实时电平监听开启', true);
+      } catch (e) {
+        showToast(e.message);
+      } finally {
+        setBusy('');
+      }
+    };
+
+    $('recordBtn').onclick = async () => {
+      if (!state?.isRecording) {
+        try {
+          renderState(await api('/api/recording/start', { method: 'POST' }));
+          loadRecordings();
+        } catch (e) { showToast(e.message); }
+        return;
+      }
+      setBusy('正在停止录音、对齐音轨并压缩保存...');
+      try {
+        const res = await api('/api/recording/stop', { method: 'POST' });
+        if (res.status) renderState(res.status);
+        loadRecordings();
+        showToast('录音已对齐并压缩保存完成！', true);
+      } catch (e) { showToast(e.message); }
+      finally { setBusy(''); }
+    };
+
+    $('refreshRecBtn').onclick = loadRecordings;
+    $('clearLogBtn').onclick = async () => {
+      await api('/api/logs/clear', { method: 'POST' });
+      $('logBox').textContent = '';
+      lastLogCount = 0;
+    };
+
+    $('loginBtn').onclick = async () => {
+      try {
+        await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ password: $('loginPassword').value }) });
+        $('authOverlay').style.display = 'none';
+        initApp();
+      } catch (e) { showToast(e.message); }
+    };
+    $('loginPassword').onkeydown = e => { if (e.key === 'Enter') $('loginBtn').click(); };
+
+    async function initApp() {
+      const auth = await fetch('/api/auth/status').then(r => r.json());
+      if (auth.authRequired && !auth.authenticated) {
+        $('authOverlay').style.display = 'flex';
+        return;
+      }
+      renderState(await api('/api/status'));
+      loadRecordings();
+      startEvents();
+    }
+
+    initApp();
+  </script>
+</body>
+</html>

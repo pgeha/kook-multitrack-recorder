@@ -20,9 +20,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     private string _botToken = string.Empty;
     private bool _rememberToken;
+    private bool _autoConnectOnStartup;
     private string _outputDirectory = string.Empty;
     private bool _exportMono;
     private ExportFormatOption _selectedExportFormat;
+    private SliceDurationOption _selectedSliceDuration;
     private bool _keepOriginalWav;
     private bool _isFfmpegAvailable;
     private bool _isBusy;
@@ -39,6 +41,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     public ObservableCollection<VoiceChannelItem> VoiceChannels { get; } = [];
     public ObservableCollection<TrackItemViewModel> Tracks { get; } = [];
     public IReadOnlyList<ExportFormatOption> ExportFormats => FlacExporter.FormatOptions;
+    public IReadOnlyList<SliceDurationOption> SliceDurations => FlacExporter.SliceDurationOptions;
 
     public string BotToken
     {
@@ -56,7 +59,31 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         set
         {
             if (SetProperty(ref _rememberToken, value))
+            {
+                if (!value && _autoConnectOnStartup)
+                {
+                    _autoConnectOnStartup = false;
+                    OnPropertyChanged(nameof(AutoConnectOnStartup));
+                }
                 SaveConfig();
+            }
+        }
+    }
+
+    public bool AutoConnectOnStartup
+    {
+        get => _autoConnectOnStartup;
+        set
+        {
+            if (SetProperty(ref _autoConnectOnStartup, value))
+            {
+                if (value && !_rememberToken)
+                {
+                    _rememberToken = true;
+                    OnPropertyChanged(nameof(RememberToken));
+                }
+                SaveConfig();
+            }
         }
     }
 
@@ -91,6 +118,16 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                 OnPropertyChanged(nameof(CanToggleKeepWav));
                 SaveConfig();
             }
+        }
+    }
+
+    public SliceDurationOption SelectedSliceDuration
+    {
+        get => _selectedSliceDuration;
+        set
+        {
+            if (value is not null && SetProperty(ref _selectedSliceDuration, value))
+                SaveConfig();
         }
     }
 
@@ -210,8 +247,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     public string JoinVoiceButtonText => IsInVoiceChannel ? "退出当前语音频道" : "加入语音频道 (WebRTC)";
     public string RecordButtonText => IsRecording ? "■ 停止录音并对齐导出" : "● 开始分轨录音";
     public string FfmpegStatusText => IsFfmpegAvailable
-        ? "已检测到本地 FFmpeg，支持 FLAC / M4A / Opus 自动压缩导出"
-        : "未检测到 FFmpeg（将自动回退导出标准单声道 WAV）";
+        ? "已检测到本地 FFmpeg，已启用单线程实时流式压缩（零临时 WAV）"
+        : "未检测到 FFmpeg（将自动回退录制标准 WAV）";
 
     public AsyncRelayCommand ConnectBotCommand { get; }
     public AsyncRelayCommand RefreshChannelsCommand { get; }
@@ -228,6 +265,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _config = AppConfig.Load();
 
         _rememberToken = _config.RememberToken;
+        _autoConnectOnStartup = _config.AutoConnectOnStartup;
         _botToken = _config.GetDecryptedToken();
         _outputDirectory = _config.OutputDirectory;
         _exportMono = _config.ExportMono;
@@ -235,6 +273,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _isFfmpegAvailable = FlacExporter.IsFfmpegAvailable();
         _selectedExportFormat = FlacExporter.FormatOptions.FirstOrDefault(o => o.Format == _config.ExportFormat)
             ?? FlacExporter.FormatOptions[0];
+        _selectedSliceDuration = FlacExporter.SliceDurationOptions.FirstOrDefault(o => o.Minutes == _config.SliceDurationMinutes)
+            ?? FlacExporter.SliceDurationOptions[0];
 
         ConnectBotCommand = new AsyncRelayCommand(ToggleBotConnectionAsync, () => !IsBusy && (IsBotConnected || !string.IsNullOrWhiteSpace(BotToken)));
         RefreshChannelsCommand = new AsyncRelayCommand(LoadVoiceChannelsAsync, () => !IsBusy && IsBotConnected && SelectedGuild is not null);
@@ -247,10 +287,17 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
         _service.LogReceived += AppendLog;
         _service.StateChanged += () => _dispatcher.BeginInvoke(RefreshConnectionProperties);
-        _service.RecordingAutoFinalized += meta => _dispatcher.BeginInvoke(() =>
+        _service.RecordingAutoFinalized += summary => _dispatcher.BeginInvoke(() =>
         {
-            LastExportDirectory = meta.SessionDirectory;
+            LastExportDirectory = summary.OutputDirectory;
             RefreshConnectionProperties();
+        });
+        _service.SegmentSaved += meta => _dispatcher.BeginInvoke(() =>
+        {
+            // Keep parent directory handy once at least one slice has safely landed on disk
+            string? parent = Path.GetDirectoryName(meta.SessionDirectory);
+            if (!string.IsNullOrWhiteSpace(parent))
+                LastExportDirectory = parent;
         });
 
         _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
@@ -264,12 +311,23 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private void SaveConfig()
     {
         _config.RememberToken = RememberToken;
+        _config.AutoConnectOnStartup = AutoConnectOnStartup;
         _config.SetToken(BotToken);
         _config.OutputDirectory = OutputDirectory;
         _config.ExportMono = ExportMono;
         _config.ExportFormat = SelectedExportFormat.Format;
+        _config.SliceDurationMinutes = SelectedSliceDuration.Minutes;
         _config.KeepOriginalWav = KeepOriginalWav;
         _config.Save();
+    }
+
+    public async Task TryAutoConnectOnStartupAsync()
+    {
+        if (!AutoConnectOnStartup || string.IsNullOrWhiteSpace(BotToken) || IsBotConnected || IsBusy)
+            return;
+
+        AppendLog($"[{DateTime.Now:HH:mm:ss}] 已开启「启动时自动连接」，正在自动连接 KOOK Bot...");
+        await ConnectBotInternalAsync(showErrorDialog: false);
     }
 
     private async Task ToggleBotConnectionAsync()
@@ -288,6 +346,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        await ConnectBotInternalAsync(showErrorDialog: true);
+    }
+
+    private async Task ConnectBotInternalAsync(bool showErrorDialog)
+    {
         SaveConfig();
         await RunBusyAsync("正在连接 KOOK Bot 网关...", async () =>
         {
@@ -301,7 +364,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             {
                 SelectedGuild = Guilds.FirstOrDefault(g => g.Id == _config.LastGuildId) ?? Guilds[0];
             }
-        });
+        }, showErrorDialog);
     }
 
     private async Task LoadVoiceChannelsAsync()
@@ -361,7 +424,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             {
                 SaveConfig();
                 Directory.CreateDirectory(OutputDirectory);
-                _service.StartRecording(OutputDirectory, ExportMono, SelectedExportFormat.Format, KeepOriginalWav);
+                _service.StartRecording(OutputDirectory, ExportMono, SelectedExportFormat.Format, KeepOriginalWav, SelectedSliceDuration.Minutes);
                 RefreshConnectionProperties();
             }
             catch (Exception ex)
@@ -371,21 +434,24 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        await RunBusyAsync("正在停止录音、补齐时间轴并压缩导出...", async () =>
+        await RunBusyAsync("正在停止录音、补齐时间轴并保存全部切片...", async () =>
         {
-            SessionMetadata? meta = await _service.StopRecordingAsync(SelectedExportFormat.Format, KeepOriginalWav);
-            if (meta is not null)
+            RecordingSummary? summary = await _service.StopRecordingAsync();
+            if (summary is not null)
             {
-                LastExportDirectory = meta.SessionDirectory;
-                string sizeText = meta.TotalExportBytes >= 1024 * 1024
-                    ? $"{meta.TotalExportBytes / (1024.0 * 1024.0):F2} MB"
-                    : $"{meta.TotalExportBytes / 1024.0:F1} KB";
-                RecordingStatsText = $"上次录制已保存：{meta.Tracks.Count} 轨 ({meta.ExportFormat})，总计 {sizeText}，统一时长 {meta.DurationSeconds:F2}s";
+                LastExportDirectory = summary.OutputDirectory;
+                string sizeText = summary.TotalExportBytes >= 1024 * 1024
+                    ? $"{summary.TotalExportBytes / (1024.0 * 1024.0):F2} MB"
+                    : $"{summary.TotalExportBytes / 1024.0:F1} KB";
+                string segText = summary.SliceDurationMinutes > 0
+                    ? $"共 {summary.SavedSegmentCount} 段"
+                    : $"{summary.Segments.FirstOrDefault()?.Tracks.Count ?? 0} 轨";
+                RecordingStatsText = $"上次录制已保存：{segText} ({summary.ExportFormat})，总计 {sizeText}，总时长 {summary.TotalDurationSeconds:F2}s";
             }
         });
     }
 
-    private async Task RunBusyAsync(string message, Func<Task> action)
+    private async Task RunBusyAsync(string message, Func<Task> action, bool showErrorDialog = true)
     {
         IsBusy = true;
         BusyMessage = message;
@@ -396,7 +462,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         catch (Exception ex)
         {
             AppendLog($"[{DateTime.Now:HH:mm:ss}] 错误: {ex.Message}");
-            MessageBox.Show(ex.Message, "操作失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (showErrorDialog)
+                MessageBox.Show(ex.Message, "操作失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -412,8 +479,20 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         {
             TimeSpan elapsed = TimeSpan.FromSeconds(_service.RecordingElapsedSeconds);
             RecordingTimerText = $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}.{elapsed.Milliseconds / 100}";
-            double mb = _service.RecordingTotalBytes / (1024.0 * 1024.0);
-            RecordingStatsText = $"已捕获 {_service.RecordingTrackCount} 条人声音轨  •  累计写入 {mb:F2} MB  •  48kHz 16-bit {(ExportMono ? "Mono" : "Stereo")}";
+            long bytes = _service.RecordingTotalBytes;
+            string sizeLabel = bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024.0):F2} MB" : $"{bytes / 1024.0:F1} KB";
+            string streamTag = _service.IsRealtimeStreaming ? "实时压缩" : "WAV";
+            if (_service.IsSlicingEnabled)
+            {
+                TimeSpan segElapsed = TimeSpan.FromSeconds(_service.CurrentSegmentElapsedSeconds);
+                TimeSpan segLimit = TimeSpan.FromSeconds(_service.SliceDurationSeconds);
+                string segProgress = $"{(int)segElapsed.TotalMinutes:00}:{segElapsed.Seconds:00} / {(int)segLimit.TotalMinutes:00}:00";
+                RecordingStatsText = $"第 {_service.CurrentSegmentIndex} 段 ({segProgress})  •  已落盘 {_service.CompletedSegmentCount} 段  •  当前 {_service.RecordingTrackCount} 轨 ({sizeLabel} • {streamTag})";
+            }
+            else
+            {
+                RecordingStatsText = $"已捕获 {_service.RecordingTrackCount} 条音轨  •  当前占用 {sizeLabel} ({streamTag})  •  48kHz {(ExportMono ? "Mono" : "Stereo")}";
+            }
         }
         else if (!IsInVoiceChannel)
         {

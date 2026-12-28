@@ -55,24 +55,29 @@ public sealed class KookVoiceRecorderService : IAsyncDisposable
     private KookSocketClient? _kookClient;
     private IWebRtcAudioClient? _audioClient;
     private SocketVoiceChannel? _currentChannel;
-    private volatile MultitrackSession? _activeSession;
-    private AudioExportFormat _exportFormatOnAutoStop = AudioExportFormat.Flac;
-    private bool _keepOriginalWavOnAutoStop;
+    private volatile SegmentedRecordingController? _recordingController;
 
     public bool IsBotConnected => _kookClient?.ConnectionState == ConnectionState.Connected;
     public bool IsInVoiceChannel => _audioClient is not null && _currentChannel is not null;
-    public bool IsRecording => _activeSession is not null;
+    public bool IsRecording => _recordingController is not null;
     public string BotDisplayName => _kookClient?.CurrentUser is { } u ? $"{u.Username}#{u.IdentifyNumber}" : string.Empty;
     public ulong? BotUserId => _kookClient?.CurrentUser?.Id;
     public string? CurrentGuildName => _currentChannel?.Guild?.Name;
     public string? CurrentChannelName => _currentChannel?.Name;
-    public double RecordingElapsedSeconds => _activeSession?.ElapsedSeconds ?? 0.0;
-    public long RecordingTotalBytes => _activeSession?.TotalBytesWritten ?? 0;
-    public int RecordingTrackCount => _activeSession?.TrackCount ?? 0;
+    public double RecordingElapsedSeconds => _recordingController?.TotalElapsedSeconds ?? 0.0;
+    public double CurrentSegmentElapsedSeconds => _recordingController?.CurrentSegmentElapsedSeconds ?? 0.0;
+    public double SliceDurationSeconds => _recordingController?.SliceDurationSeconds ?? 0.0;
+    public bool IsSlicingEnabled => _recordingController?.IsSlicingEnabled ?? false;
+    public bool IsRealtimeStreaming => _recordingController?.IsRealtimeStreaming ?? false;
+    public int CurrentSegmentIndex => _recordingController?.CurrentSegmentIndex ?? 0;
+    public int CompletedSegmentCount => _recordingController?.CompletedSegmentCount ?? 0;
+    public long RecordingTotalBytes => _recordingController?.CurrentSegmentBytesWritten ?? 0;
+    public int RecordingTrackCount => _recordingController?.CurrentSegmentTrackCount ?? 0;
 
     public event Action<string>? LogReceived;
     public event Action? StateChanged;
-    public event Action<SessionMetadata>? RecordingAutoFinalized;
+    public event Action<RecordingSummary>? RecordingAutoFinalized;
+    public event Action<SessionMetadata>? SegmentSaved;
 
     private void Log(string message)
     {
@@ -338,22 +343,25 @@ public sealed class KookVoiceRecorderService : IAsyncDisposable
     private async Task LeaveVoiceChannelInternalAsync()
     {
         // Auto-save any active recording first so no audio is lost
-        MultitrackSession? runningSession = Interlocked.Exchange(ref _activeSession, null);
-        if (runningSession is not null)
+        SegmentedRecordingController? running = Interlocked.Exchange(ref _recordingController, null);
+        if (running is not null)
         {
             Log("退出频道前正在自动保存当前录制会话...");
             try
             {
-                SessionMetadata meta = await runningSession
-                    .StopAndFinalizeAsync(_exportFormatOnAutoStop, _keepOriginalWavOnAutoStop, Log, SnapshotLogs())
+                RecordingSummary summary = await running
+                    .StopAndFinalizeAllAsync()
                     .ConfigureAwait(false);
-                Log($"录制已自动保存：{meta.SessionDirectory}（{meta.Tracks.Count} 条音轨，时长 {meta.DurationSeconds:F1}s，总大小 {meta.TotalExportBytes / 1024.0:F1} KB）");
-                RecordingAutoFinalized?.Invoke(meta);
+                Log($"录制已自动保存：{summary.OutputDirectory}（共 {summary.SavedSegmentCount} 段，总时长 {summary.TotalDurationSeconds:F1}s，总大小 {summary.TotalExportBytes / 1024.0:F1} KB）");
+                RecordingAutoFinalized?.Invoke(summary);
             }
             catch (Exception ex)
             {
                 Log($"自动保存录制失败: {ex.Message}");
-                runningSession.Dispose();
+            }
+            finally
+            {
+                running.Dispose();
             }
         }
 
@@ -384,49 +392,72 @@ public sealed class KookVoiceRecorderService : IAsyncDisposable
         }
     }
 
-    public void StartRecording(string outputDirectory, bool exportMono, AudioExportFormat exportFormat, bool keepOriginalWav)
+    public void StartRecording(string outputDirectory, bool exportMono, AudioExportFormat exportFormat, bool keepOriginalWav, int sliceDurationMinutes = 60)
     {
         if (!IsInVoiceChannel || _currentChannel is null)
             throw new InvalidOperationException("请先加入一个语音频道再开始录音。");
-        if (_activeSession is not null)
+        if (_recordingController is not null)
             throw new InvalidOperationException("当前已经在录制中。");
 
-        _exportFormatOnAutoStop = exportFormat;
-        _keepOriginalWavOnAutoStop = keepOriginalWav;
-
         int channels = exportMono ? 1 : 2;
-        var session = new MultitrackSession(
-            outputDirectory,
-            _currentChannel.Guild.Name,
-            _currentChannel.Name,
-            _currentChannel.Id,
-            channels);
+        TimeSpan? sliceSpan = sliceDurationMinutes > 0 ? TimeSpan.FromMinutes(sliceDurationMinutes) : null;
 
-        _activeSession = session;
-        Log($"开始分轨录音 → {session.SessionDirectory}（48kHz / 16-bit / {(channels == 1 ? "单声道" : "双声道")} / 目标格式: {exportFormat}）");
+        var controller = new SegmentedRecordingController(
+            rootOutputDirectory: outputDirectory,
+            guildName: _currentChannel.Guild.Name,
+            channelName: _currentChannel.Name,
+            channelId: _currentChannel.Id,
+            outputChannels: channels,
+            exportFormat: exportFormat,
+            keepOriginalWav: keepOriginalWav,
+            sliceDuration: sliceSpan,
+            onLog: Log,
+            getLogsSnapshot: SnapshotLogs);
+
+        controller.SegmentSaved += meta => SegmentSaved?.Invoke(meta);
+        _recordingController = controller;
+
+        string sliceLabel = sliceSpan.HasValue ? $"每 {sliceDurationMinutes} 分钟自动切片" : "不分片";
+        string modeLabel = controller.IsRealtimeStreaming ? $"{exportFormat} 实时流式压缩" : $"{exportFormat} (WAV 落盘)";
+        Log($"开始分轨录音 → {controller.OutputDirectory}（48kHz / 16-bit / {(channels == 1 ? "单声道" : "双声道")} / {modeLabel} / {sliceLabel}）");
         NotifyStateChanged();
     }
 
-    public async Task<SessionMetadata?> StopRecordingAsync(AudioExportFormat exportFormat, bool keepOriginalWav, CancellationToken cancellationToken = default)
+    public async Task<RecordingSummary?> StopRecordingAsync(CancellationToken cancellationToken = default)
     {
-        MultitrackSession? session = Interlocked.Exchange(ref _activeSession, null);
-        if (session is null)
+        SegmentedRecordingController? controller = Interlocked.Exchange(ref _recordingController, null);
+        if (controller is null)
             return null;
 
-        Log("正在停止录音并对齐所有音轨时间轴...");
-        SessionMetadata meta = await session
-            .StopAndFinalizeAsync(exportFormat, keepOriginalWav, Log, SnapshotLogs(), cancellationToken)
-            .ConfigureAwait(false);
+        Log("正在停止录音、对齐音轨并等待所有切片完成保存...");
+        try
+        {
+            RecordingSummary summary = await controller
+                .StopAndFinalizeAllAsync(cancellationToken)
+                .ConfigureAwait(false);
 
-        Log($"录音完成！共导出 {meta.Tracks.Count} 条对齐音轨（{meta.ExportFormat}，总大小 {meta.TotalExportBytes / 1024.0:F1} KB，时长 {meta.DurationSeconds:F2}s）→ {meta.SessionDirectory}");
-        NotifyStateChanged();
-        return meta;
+            string sizeText = summary.TotalExportBytes >= 1024 * 1024
+                ? $"{summary.TotalExportBytes / (1024.0 * 1024.0):F2} MB"
+                : $"{summary.TotalExportBytes / 1024.0:F1} KB";
+
+            string segInfo = summary.SliceDurationMinutes > 0
+                ? $"共保存 {summary.SavedSegmentCount} 个时间切片"
+                : $"共导出 {summary.Segments.FirstOrDefault()?.Tracks.Count ?? 0} 条对齐音轨";
+
+            Log($"录音完成！{segInfo}（{summary.ExportFormat}，总大小 {sizeText}，总时长 {summary.TotalDurationSeconds:F2}s）→ {summary.OutputDirectory}");
+            NotifyStateChanged();
+            return summary;
+        }
+        finally
+        {
+            controller.Dispose();
+        }
     }
 
     public IReadOnlyList<TrackStatusSnapshot> GetLiveTrackSnapshots()
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        MultitrackSession? session = _activeSession;
+        SegmentedRecordingController? controller = _recordingController;
 
         return _peers.Values
             .OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
@@ -440,7 +471,7 @@ public sealed class KookVoiceRecorderService : IAsyncDisposable
 
                 double activeSec = 0;
                 long recBytes = 0;
-                session?.TryGetTrackStats(p.UserId, out activeSec, out recBytes);
+                controller?.TryGetCurrentTrackStats(p.UserId, out activeSec, out recBytes);
 
                 return new TrackStatusSnapshot(
                     UserId: p.UserId,
@@ -595,8 +626,8 @@ public sealed class KookVoiceRecorderService : IAsyncDisposable
                     displayName = state.DisplayName;
                 }
 
-                MultitrackSession? session = _activeSession;
-                session?.WriteUserFrame(userId, displayName, frame.Payload);
+                SegmentedRecordingController? controller = _recordingController;
+                controller?.WriteUserFrame(userId, displayName, frame.Payload);
             }
         }
         catch (OperationCanceledException)
@@ -624,21 +655,24 @@ public sealed class KookVoiceRecorderService : IAsyncDisposable
         Log($"WebRTC 语音连接已中断: {ex?.Message ?? "已关闭"}");
 
         // Ensure recording is cleanly finalized if dropped unexpectedly
-        MultitrackSession? runningSession = Interlocked.Exchange(ref _activeSession, null);
-        if (runningSession is not null)
+        SegmentedRecordingController? running = Interlocked.Exchange(ref _recordingController, null);
+        if (running is not null)
         {
             try
             {
-                SessionMetadata meta = await runningSession
-                    .StopAndFinalizeAsync(_exportFormatOnAutoStop, _keepOriginalWavOnAutoStop, Log, SnapshotLogs())
+                RecordingSummary summary = await running
+                    .StopAndFinalizeAllAsync()
                     .ConfigureAwait(false);
-                Log($"断线保护：录音已自动抢救保存 → {meta.SessionDirectory}");
-                RecordingAutoFinalized?.Invoke(meta);
+                Log($"断线保护：录音已自动抢救保存（{summary.SavedSegmentCount} 段）→ {summary.OutputDirectory}");
+                RecordingAutoFinalized?.Invoke(summary);
             }
             catch (Exception saveEx)
             {
                 Log($"断线保护保存失败: {saveEx.Message}");
-                runningSession.Dispose();
+            }
+            finally
+            {
+                running.Dispose();
             }
         }
 

@@ -9,6 +9,7 @@
         MinHeight="620"
         Background="{StaticResource BgPrimary}"
         WindowStartupLocation="CenterScreen"
+        Loaded="Window_Loaded"
         Closing="Window_Closing">
     <Window.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
@@ -76,10 +77,14 @@
                                          Visibility="Collapsed" />
                             </Grid>
 
-                            <DockPanel Margin="0,0,0,10">
+                            <DockPanel Margin="0,0,0,6">
                                 <CheckBox Content="本机加密记住 Token" IsChecked="{Binding RememberToken}" DockPanel.Dock="Left" />
                                 <CheckBox x:Name="ShowTokenCheck" Content="显示" Checked="ShowTokenCheck_Changed" Unchecked="ShowTokenCheck_Changed" DockPanel.Dock="Right" />
                             </DockPanel>
+
+                            <CheckBox Content="启动时自动连接 KOOK Bot"
+                                      IsChecked="{Binding AutoConnectOnStartup}"
+                                      Margin="0,0,0,10" />
 
                             <Button Content="{Binding ConnectBotButtonText}"
                                     Command="{Binding ConnectBotCommand}"
@@ -160,7 +165,13 @@
                                        FontSize="11"
                                        Foreground="#B5BAC1"
                                        TextWrapping="Wrap"
-                                       Margin="0,0,0,8" />
+                                       Margin="0,0,0,10" />
+
+                            <TextBlock Text="自动分时长切片" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding SliceDurations}"
+                                      SelectedItem="{Binding SelectedSliceDuration}"
+                                      IsEnabled="{Binding CanEditSettings}"
+                                      Margin="0,0,0,10" />
 
                             <CheckBox Content="单声道录制"
                                       IsChecked="{Binding ExportMono}"

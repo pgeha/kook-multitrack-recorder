@@ -1,0 +1,11 @@
+.git/
+.vs/
+**/bin/
+**/obj/
+publish/
+dist/
+recordings/
+appdata/
+*.zip
+*.user
+kook.md

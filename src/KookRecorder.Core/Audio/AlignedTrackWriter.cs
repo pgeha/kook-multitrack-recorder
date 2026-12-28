@@ -3,44 +3,56 @@ using System.Buffers;
 namespace KookRecorder.Core.Audio;
 
 /// <summary>
-/// Manages one participant's time-aligned WAV track within a multitrack recording session.
+/// Manages one participant's time-aligned audio track within a multitrack recording session.
+/// Works seamlessly with either WavFileWriter or FfmpegStreamingSink (real-time compression).
 /// Thread-safe: handles user disconnect/reconnect (SSRC change) seamlessly into the same file.
 /// </summary>
 public sealed class AlignedTrackWriter : IDisposable
 {
     private readonly object _gate = new();
-    private readonly WavFileWriter _wavWriter;
+    private readonly IAudioTrackSink _sink;
     private readonly int _outputChannels;
     private readonly long _jitterToleranceSamples;
     private bool _disposed;
 
     public ulong UserId { get; }
     public string DisplayName { get; private set; }
-    public string FilePath => _wavWriter.FilePath;
-    public string FileName => Path.GetFileName(_wavWriter.FilePath);
+    public string FilePath => _sink.FilePath;
+    public string FileName => Path.GetFileName(_sink.FilePath);
 
     public long WrittenSamples { get; private set; }
     public long ActiveAudioSamples { get; private set; }
     public long PacketCount { get; private set; }
     public long SilenceGapCount { get; private set; }
-    public long TotalBytesWritten => _wavWriter.DataBytesWritten;
+    public long TotalBytesWritten => _sink.CurrentOutputFileBytes;
 
-    /// <param name="jitterToleranceMs">
-    /// Deadband threshold in milliseconds before inserting silence padding.
-    /// Prevents tiny network jitter from chopping continuous speech with zero-fills.
-    /// </param>
     public AlignedTrackWriter(
         ulong userId,
         string displayName,
         string filePath,
         int outputChannels = 2,
         int jitterToleranceMs = 100)
+        : this(
+            userId,
+            displayName,
+            new WavFileWriter(filePath, PcmFormat.SampleRate, outputChannels is 1 or 2 ? outputChannels : 2, PcmFormat.BitsPerSample),
+            outputChannels,
+            jitterToleranceMs)
+    {
+    }
+
+    public AlignedTrackWriter(
+        ulong userId,
+        string displayName,
+        IAudioTrackSink sink,
+        int outputChannels = 2,
+        int jitterToleranceMs = 100)
     {
         UserId = userId;
         DisplayName = displayName;
+        _sink = sink;
         _outputChannels = outputChannels is 1 or 2 ? outputChannels : 2;
         _jitterToleranceSamples = (long)Math.Round(jitterToleranceMs / 1000.0 * PcmFormat.SampleRate);
-        _wavWriter = new WavFileWriter(filePath, PcmFormat.SampleRate, _outputChannels, PcmFormat.BitsPerSample);
     }
 
     public void UpdateDisplayName(string displayName)
@@ -72,14 +84,14 @@ public sealed class AlignedTrackWriter : IDisposable
 
             if (gap > _jitterToleranceSamples)
             {
-                _wavWriter.WriteSilenceFrames(gap);
+                _sink.WriteSilenceFrames(gap);
                 WrittenSamples += gap;
                 SilenceGapCount++;
             }
 
             if (_outputChannels == 2)
             {
-                _wavWriter.WritePcm(stereoPcm[..(frameSamples * PcmFormat.InputBytesPerFrame)]);
+                _sink.WritePcm(stereoPcm[..(frameSamples * PcmFormat.InputBytesPerFrame)]);
             }
             else
             {
@@ -88,7 +100,7 @@ public sealed class AlignedTrackWriter : IDisposable
                 try
                 {
                     int written = PcmFormat.DownmixStereoToMono(stereoPcm, rented.AsSpan(0, monoByteCount));
-                    _wavWriter.WritePcm(rented.AsSpan(0, written));
+                    _sink.WritePcm(rented.AsSpan(0, written));
                 }
                 finally
                 {
@@ -104,7 +116,7 @@ public sealed class AlignedTrackWriter : IDisposable
 
     /// <summary>
     /// Pads trailing silence so every track in the session shares the exact same sample length,
-    /// then patches and closes the WAV header.
+    /// then completes and closes the underlying sink (WAV header or FFmpeg streaming encoder).
     /// </summary>
     public void FinalizeToSamples(long targetTotalSamples)
     {
@@ -113,16 +125,22 @@ public sealed class AlignedTrackWriter : IDisposable
             if (_disposed)
                 return;
 
-            if (targetTotalSamples > WrittenSamples)
+            try
             {
-                long trailing = targetTotalSamples - WrittenSamples;
-                _wavWriter.WriteSilenceFrames(trailing);
-                WrittenSamples += trailing;
-            }
+                if (targetTotalSamples > WrittenSamples)
+                {
+                    long trailing = targetTotalSamples - WrittenSamples;
+                    _sink.WriteSilenceFrames(trailing);
+                    WrittenSamples += trailing;
+                }
 
-            _wavWriter.FinalizeHeader();
-            _wavWriter.Dispose();
-            _disposed = true;
+                _sink.Complete();
+            }
+            finally
+            {
+                _disposed = true;
+                _sink.Dispose();
+            }
         }
     }
 
@@ -133,7 +151,7 @@ public sealed class AlignedTrackWriter : IDisposable
             if (_disposed)
                 return;
             _disposed = true;
-            _wavWriter.Dispose();
+            _sink.Dispose();
         }
     }
 }

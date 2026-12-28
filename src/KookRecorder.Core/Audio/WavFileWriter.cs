@@ -5,7 +5,7 @@ namespace KookRecorder.Core.Audio;
 /// <summary>
 /// Streaming standard 44-byte RIFF/WAVE PCM writer with zero-allocation silence padding.
 /// </summary>
-public sealed class WavFileWriter : IDisposable
+public sealed class WavFileWriter : IAudioTrackSink
 {
     private const int HeaderSize = 44;
     private static readonly byte[] ZeroBuffer = new byte[32768];
@@ -15,12 +15,16 @@ public sealed class WavFileWriter : IDisposable
     private readonly short _channels;
     private readonly short _bitsPerSample;
     private readonly int _bytesPerFrame;
+    private readonly long _checkpointIntervalBytes;
     private long _dataBytesWritten;
+    private long _lastCheckpointBytes;
     private bool _finalized;
     private bool _disposed;
 
     public string FilePath { get; }
     public long DataBytesWritten => _dataBytesWritten;
+    public long InputPcmBytesWritten => _dataBytesWritten;
+    public long CurrentOutputFileBytes => HeaderSize + _dataBytesWritten;
     public long FramesWritten => _dataBytesWritten / _bytesPerFrame;
 
     public WavFileWriter(string filePath, int sampleRate = PcmFormat.SampleRate, int channels = PcmFormat.InputChannels, int bitsPerSample = PcmFormat.BitsPerSample)
@@ -30,6 +34,8 @@ public sealed class WavFileWriter : IDisposable
         _channels = (short)channels;
         _bitsPerSample = (short)bitsPerSample;
         _bytesPerFrame = channels * (bitsPerSample / 8);
+        // Periodically checkpoint WAV header (~every 15s of audio) so even unexpected power loss leaves playable WAVs
+        _checkpointIntervalBytes = (long)sampleRate * _bytesPerFrame * 15;
 
         string? dir = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(dir))
@@ -50,6 +56,7 @@ public sealed class WavFileWriter : IDisposable
 
         _stream.Write(pcmBytes);
         _dataBytesWritten += pcmBytes.Length;
+        MaybeCheckpointHeader();
     }
 
     public void WriteSilenceFrames(long frameCount)
@@ -75,12 +82,28 @@ public sealed class WavFileWriter : IDisposable
         }
     }
 
+    public void Complete() => FinalizeHeader();
+
     public void FinalizeHeader()
     {
         if (_finalized || _disposed)
             return;
 
         _finalized = true;
+        WriteHeaderAndFlush(seekBackToEnd: false);
+    }
+
+    private void MaybeCheckpointHeader()
+    {
+        if (_dataBytesWritten - _lastCheckpointBytes < _checkpointIntervalBytes)
+            return;
+
+        WriteHeaderAndFlush(seekBackToEnd: true);
+        _lastCheckpointBytes = _dataBytesWritten;
+    }
+
+    private void WriteHeaderAndFlush(bool seekBackToEnd)
+    {
         _stream.Flush();
 
         uint dataChunkSize = (uint)Math.Min(_dataBytesWritten, uint.MaxValue - HeaderSize);
@@ -109,6 +132,8 @@ public sealed class WavFileWriter : IDisposable
 
         _stream.Seek(0, SeekOrigin.Begin);
         _stream.Write(header);
+        if (seekBackToEnd)
+            _stream.Seek(0, SeekOrigin.End);
         _stream.Flush();
     }
 

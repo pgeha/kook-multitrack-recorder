@@ -25,6 +25,11 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        await _viewModel.TryAutoConnectOnStartupAsync();
+    }
+
     private void TokenPasswordBox_PasswordChanged(object sender, RoutedEventArgs e)
     {
         if (_syncingPassword)

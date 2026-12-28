@@ -13,6 +13,11 @@ public sealed record ExportFormatOption(AudioExportFormat Format, string Label, 
     public override string ToString() => Label;
 }
 
+public sealed record SliceDurationOption(int Minutes, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public sealed record GuildItem(ulong Id, string Name, int VoiceChannelCount)
 {
     public override string ToString() => $"{Name} ({VoiceChannelCount} 个语音频道)";
@@ -44,6 +49,7 @@ public sealed class SessionMetadata
     public string GuildName { get; init; } = string.Empty;
     public string ChannelName { get; init; } = string.Empty;
     public ulong ChannelId { get; init; }
+    public int SegmentIndex { get; init; } = 1;
     public string ExportFormat { get; init; } = "Flac";
     public int SampleRate { get; init; }
     public int Channels { get; init; }
@@ -54,6 +60,22 @@ public sealed class SessionMetadata
     public long TotalSamplesPerTrack { get; init; }
     public long TotalExportBytes { get; init; }
     public List<TrackMetadata> Tracks { get; init; } = [];
+}
+
+public sealed class RecordingSummary
+{
+    public string OutputDirectory { get; init; } = string.Empty;
+    public string GuildName { get; init; } = string.Empty;
+    public string ChannelName { get; init; } = string.Empty;
+    public ulong ChannelId { get; init; }
+    public int SliceDurationMinutes { get; init; }
+    public string ExportFormat { get; init; } = "Flac";
+    public DateTimeOffset StartedAt { get; init; }
+    public DateTimeOffset EndedAt { get; init; }
+    public double TotalDurationSeconds { get; init; }
+    public long TotalExportBytes { get; init; }
+    public int SavedSegmentCount { get; init; }
+    public List<SessionMetadata> Segments { get; init; } = [];
 }
 
 public sealed class TrackMetadata

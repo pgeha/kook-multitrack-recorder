@@ -7,10 +7,26 @@ public static class FlacExporter
 {
     public static IReadOnlyList<ExportFormatOption> FormatOptions { get; } =
     [
-        new(AudioExportFormat.Flac, "FLAC 无损压缩（推荐 • 省 ~94% 体积）", "比特级无损、零同步延迟，自动适配 32k–320k 及立体声频道"),
-        new(AudioExportFormat.OggOpus128, "OGG / Opus 128k VBR（省 ~97% • 极小体积）", "与 KOOK 同源 Opus 编码，静音自动降码率，Audacity / Reaper 原生支持"),
-        new(AudioExportFormat.M4aAac192, "M4A / AAC 192k（高音质 • 剪辑最兼容）", "适配高音质频道，Premiere / 剪映 / 达芬奇与系统播放器原生兼容"),
-        new(AudioExportFormat.Wav, "WAV 无压缩原盘（最大体积）", "不经转码直接输出原始 48kHz 16-bit PCM WAV")
+        new(AudioExportFormat.Flac, "FLAC 实时无损压缩（推荐 • 省 ~94% 体积）", "边录边压、零临时 WAV、零同步延迟，通吃 32k–320k 与立体声频道"),
+        new(AudioExportFormat.OggOpus128, "OGG / Opus 128k VBR 实时压缩（省 ~97%）", "边录边压、与 KOOK 同源 Opus 编码，Audacity / Reaper 原生支持"),
+        new(AudioExportFormat.M4aAac192, "M4A / AAC 192k 实时压缩（剪辑最兼容）", "边录边压（流式分片防断电），PR / 剪映 / 达芬奇原生兼容"),
+        new(AudioExportFormat.Wav, "WAV 无压缩原盘（最大体积）", "不经压缩直接写入原始 48kHz 16-bit PCM WAV")
+    ];
+
+    public static string GetFileExtension(AudioExportFormat format) => format switch
+    {
+        AudioExportFormat.Flac => ".flac",
+        AudioExportFormat.M4aAac192 => ".m4a",
+        AudioExportFormat.OggOpus128 => ".ogg",
+        _ => ".wav"
+    };
+
+    public static IReadOnlyList<SliceDurationOption> SliceDurationOptions { get; } =
+    [
+        new(60, "每 1 小时切片（推荐）"),
+        new(30, "每 30 分钟切片"),
+        new(120, "每 2 小时切片"),
+        new(0, "不分片（连续单文件）")
     ];
 
     public static bool IsFfmpegAvailable()
@@ -75,13 +91,17 @@ public static class FlacExporter
         switch (format)
         {
             case AudioExportFormat.Flac:
+                psi.ArgumentList.Add("-threads");
+                psi.ArgumentList.Add("1");
                 psi.ArgumentList.Add("-c:a");
                 psi.ArgumentList.Add("flac");
                 psi.ArgumentList.Add("-compression_level");
-                psi.ArgumentList.Add("8");
+                psi.ArgumentList.Add("5");
                 break;
 
             case AudioExportFormat.M4aAac192:
+                psi.ArgumentList.Add("-threads");
+                psi.ArgumentList.Add("1");
                 psi.ArgumentList.Add("-c:a");
                 psi.ArgumentList.Add("aac");
                 psi.ArgumentList.Add("-b:a");
@@ -91,12 +111,16 @@ public static class FlacExporter
                 break;
 
             case AudioExportFormat.OggOpus128:
+                psi.ArgumentList.Add("-threads");
+                psi.ArgumentList.Add("1");
                 psi.ArgumentList.Add("-c:a");
                 psi.ArgumentList.Add("libopus");
                 psi.ArgumentList.Add("-b:a");
                 psi.ArgumentList.Add("128k");
                 psi.ArgumentList.Add("-vbr");
                 psi.ArgumentList.Add("on");
+                psi.ArgumentList.Add("-compression_level");
+                psi.ArgumentList.Add("5");
                 psi.ArgumentList.Add("-application");
                 psi.ArgumentList.Add("audio");
                 break;
